@@ -1,6 +1,9 @@
 // Builds the SVGs used by the profile README into ../assets.
 // Run with: cd scripts && npm install && npm run build
 //
+// The banner is a small 8-bit road trip: a pixel Jeep driving into a sunset,
+// picking up coffee, with an RPG dialog box underneath. The tiles are a quest log.
+//
 // All text is converted to outlines, so nothing depends on the viewer's fonts.
 // All motion is CSS keyframes inside each SVG, which GitHub keeps when the SVG
 // is loaded through an <img> tag. Scripts and external files would be dropped.
@@ -14,52 +17,54 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const out = path.join(here, '..', 'assets');
 fs.mkdirSync(out, { recursive: true });
 
+// Things that go out of date. Change them here and rebuild.
+const STAGE = 'SAN FRANCISCO';
+const LEVEL = new Date().getFullYear() - 2020; // designing products since 2020
+
 const font = (pkg, file) =>
   opentype.loadSync(path.join(here, 'node_modules', '@fontsource', pkg, 'files', file));
-
 const F = {
-  serif: font('instrument-serif', 'instrument-serif-latin-400-normal.woff'),
-  sans: font('geist-sans', 'geist-sans-latin-400-normal.woff'),
-  sansM: font('geist-sans', 'geist-sans-latin-500-normal.woff'),
-  mono: font('geist-mono', 'geist-mono-latin-400-normal.woff'),
+  px: font('press-start-2p', 'press-start-2p-latin-400-normal.woff'),
+  term: font('vt323', 'vt323-latin-400-normal.woff'),
 };
 
-// Colours from the portfolio's DESIGN.md.
 const C = {
-  page: '#0f0f0f',
-  surface: '#1a1a1a',
-  line: '#292929',
-  lineHi: '#3a3a3a',
-  white: '#ffffff',
-  t100: '#f2f2f2',
-  t300: '#a3a3a3',
-  t400: '#858585',
-  t500: '#525252',
+  bezel: '#0f0f0f',
+  panel: '#14102a',
+  edge: '#3a3360',
+  white: '#f2f2f2',
+  text: '#c9c4e0',
+  dim: '#7d76a3',
   green: '#12a588',
-  greenHi: '#0ac7b4',
+  greenHi: '#3fe0c0',
+  greenLo: '#0b7862',
   purple: '#772af4',
-  purpleHi: '#d16eff',
+  purpleHi: '#b58cff',
+  gold: '#ffcf5a',
   red: '#f24f36',
+  road: '#17121f',
 };
 
 const n = (v) => +v.toFixed(2);
-const width = (f, s, size, ls = 0) => f.getAdvanceWidth(s, size, { letterSpacing: ls });
+const width = (f, s, size) => f.getAdvanceWidth(s, size);
 
 /** Text as an outlined <path>. anchor: 'start' | 'middle' | 'end'. */
-function text(f, s, x, y, size, { fill = C.white, anchor = 'start', ls = 0, cls, style } = {}) {
-  const w = width(f, s, size, ls);
+function text(f, s, x, y, size, { fill = C.white, anchor = 'start', cls, style } = {}) {
+  for (const ch of s) {
+    if (ch !== ' ' && f.charToGlyph(ch).index === 0) throw new Error(`No glyph for "${ch}" in "${s}"`);
+  }
+  const w = width(f, s, size);
   const x0 = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x;
-  const d = f.getPath(s, x0, y, size, { letterSpacing: ls }).toPathData(2);
+  const d = f.getPath(s, x0, y, size).toPathData(1);
   return `<path${cls ? ` class="${cls}"` : ''}${style ? ` style="${style}"` : ''} fill="${fill}" d="${d}"/>`;
 }
 
-/** Greedy word wrap to a pixel width. */
-function wrap(f, s, size, max, ls = 0) {
+function wrap(f, s, size, max) {
   const lines = [];
   let line = '';
   for (const word of s.split(' ')) {
     const next = line ? `${line} ${word}` : word;
-    if (line && width(f, next, size, ls) > max) {
+    if (line && width(f, next, size) > max) {
       lines.push(line);
       line = word;
     } else line = next;
@@ -69,280 +74,376 @@ function wrap(f, s, size, max, ls = 0) {
 }
 
 const para = (f, s, x, y, size, lh, max, opts = {}) =>
-  wrap(f, s, size, max, opts.ls)
-    .map((l, i) => text(f, l, x, y + i * lh, size, opts))
-    .join('');
+  wrap(f, s, size, max).map((l, i) => text(f, l, x, y + i * lh, size, opts)).join('');
+
+/** A tiny pixel canvas. Draw into it, then emit merged <rect> runs. */
+class Px {
+  constructor(w, h) {
+    this.w = w;
+    this.h = h;
+    this.d = new Array(w * h).fill(null);
+  }
+  set(x, y, c) {
+    if (x >= 0 && y >= 0 && x < this.w && y < this.h) this.d[y * this.w + x] = c;
+    return this;
+  }
+  rect(x, y, w, h, c) {
+    for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) this.set(i, j, c);
+    return this;
+  }
+  disc(cx, cy, r, c) {
+    for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (i * i + j * j <= r * r + 1) this.set(cx + i, cy + j, c);
+    return this;
+  }
+  map(x, y, rows, pal) {
+    rows.forEach((row, j) => [...row].forEach((ch, i) => pal[ch] && this.set(x + i, y + j, pal[ch])));
+    return this;
+  }
+  svg(ox, oy, u) {
+    let s = '';
+    for (let y = 0; y < this.h; y++) {
+      let x = 0;
+      while (x < this.w) {
+        const c = this.d[y * this.w + x];
+        if (!c) { x++; continue; }
+        let e = x;
+        while (e < this.w && this.d[y * this.w + e] === c) e++;
+        s += `<rect x="${ox + x * u}" y="${oy + y * u}" width="${(e - x) * u}" height="${u}" fill="${c}"/>`;
+        x = e;
+      }
+    }
+    return s;
+  }
+}
+
+function rng(seed) {
+  let a = seed;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 const REDUCED = '@media (prefers-reduced-motion:reduce){*{animation:none!important}}';
-
 const svg = (w, h, label, css, body) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${label}"><style>${css}${REDUCED}</style>${body}</svg>\n`;
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${label}" shape-rendering="crispEdges"><style>${css}${REDUCED}</style>${body}</svg>\n`;
 
-/** A surface with a lighter line on its top edge, like the cards on the site. */
-function card(id, x, y, w, h, r, fill = C.surface) {
+/** A panel with a chunky pixel border and notched corners. */
+function panel(x, y, w, h, { fill = C.panel, stroke = C.white, t = 4 } = {}) {
   return (
-    `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${C.lineHi}"/><stop offset=".35" stop-color="${C.line}"/><stop offset="1" stop-color="#1c1c1c"/></linearGradient></defs>` +
-    `<rect x="${x + 0.5}" y="${y + 0.5}" width="${w - 1}" height="${h - 1}" rx="${r}" fill="${fill}" stroke="url(#${id})"/>`
+    `<rect x="${x + t}" y="${y + t}" width="${w - 2 * t}" height="${h - 2 * t}" fill="${fill}"/>` +
+    `<rect x="${x + t}" y="${y}" width="${w - 2 * t}" height="${t}" fill="${stroke}"/>` +
+    `<rect x="${x + t}" y="${y + h - t}" width="${w - 2 * t}" height="${t}" fill="${stroke}"/>` +
+    `<rect x="${x}" y="${y + t}" width="${t}" height="${h - 2 * t}" fill="${stroke}"/>` +
+    `<rect x="${x + w - t}" y="${y + t}" width="${t}" height="${h - 2 * t}" fill="${stroke}"/>`
   );
 }
+
+const CUP = ['.s.s...', '..s.s..', 'WWWWW..', 'BBBBBWW', 'WWWWW.W', 'WWWWWW.', '.WWW...'];
+const CUP_PAL = { W: C.white, B: '#8b5a2b', s: '#ffffff66' };
 
 // ---------------------------------------------------------------------------
 // Hero
 // ---------------------------------------------------------------------------
 function hero() {
-  const W = 846;
-  const H = 360;
-  const loop = 9; // seconds, the canvas animation on the right
+  const W = 848, H = 388;
+  const u = 4, ox = 12, oy = 12; // scene pixel size and offset
+  const SW = 206, SH = 62; // scene size in pixels
+  const P = 208; // scroll period in pixels (832px)
+  const HZ = 42; // horizon row
+  const ROAD = 46;
 
-  // Headline, one <path> per word so the words can come in one after another.
-  const size = 40;
-  const lines = [
-    [['I’m', 0], ['Karthik,', 0], ['a', 0], ['product', 0]],
-    [['design', 1], ['engineer', 1], ['and', 0]],
-    [['I', 0], ['ship', 0], ['products', 1]],
-  ];
-  const space = width(F.serif, ' ', size);
-  let words = '';
-  let k = 0;
-  lines.forEach((line, li) => {
-    let x = 40;
-    for (const [w, accent] of line) {
-      words += text(F.serif, w, x, 136 + li * 47, size, {
-        fill: accent ? C.green : C.t100,
-        ls: -0.01,
-        cls: 'w',
-        style: `animation-delay:${n(0.25 + k * 0.07)}s`,
-      });
-      x += width(F.serif, w, size, -0.01) + space;
-      k += 1;
+  // --- sky, sun, stars (static) ---
+  const sky = new Px(SW, SH);
+  const bands = ['#150d2e', '#1f1140', '#2f1656', '#4a1d6b', '#742873', '#a8356f', '#d9575f', '#f08a4f', '#f7b25a'];
+  const rows = [5, 5, 5, 5, 5, 5, 5, 4, 3];
+  let yy = 0;
+  bands.forEach((c, i) => { sky.rect(0, yy, SW, rows[i], c); yy += rows[i]; });
+  const R = 17, sx = 150, SY = HZ - 5; // the sun sits a little above the horizon
+  const sun = ['#ff5d8f', '#ff6b78', '#ff7f5f', '#ff9a52', '#ffb347', '#ffcf5a', '#ffe27a', '#fff3a0'];
+  for (let dd = -5; dd <= R; dd++) {
+    if ([-3, 0, 3, 6].includes(dd)) continue; // the gaps in the sun
+    const hw = Math.floor(Math.sqrt(R * R - dd * dd));
+    sky.rect(sx - hw, SY - dd, hw * 2 + 1, 1, sun[Math.min(sun.length - 1, Math.max(0, Math.floor(((dd + 5) / (R + 5)) * sun.length)))]);
+  }
+  const rand = rng(7);
+  let stars = '';
+  for (let i = 0; i < 16; i++) {
+    const x = Math.floor(rand() * SW), y = Math.floor(rand() * 17);
+    stars += `<rect class="tw" style="animation-delay:-${n(rand() * 3)}s" x="${ox + x * u}" y="${oy + y * u}" width="${u}" height="${u}" fill="#fff"/>`;
+  }
+
+  // --- scrolling layers ---
+  const mesa = (seed, base, amp, step, color, color2) => {
+    const r = rng(seed);
+    const p = new Px(P, SH);
+    let h = base, run = 0;
+    const hs = [];
+    for (let x = 0; x < P; x++) {
+      if (run-- <= 0) {
+        h = base + Math.round((r() * amp) / step) * step;
+        run = 4 + Math.floor(r() * 12);
+      }
+      hs.push(h);
     }
+    for (let x = 0; x < 6; x++) hs[P - 1 - x] = hs[0]; // close the loop
+    hs.forEach((hh, x) => {
+      p.rect(x, HZ - hh, 1, hh, color);
+      if (color2) p.set(x, HZ - hh, color2);
+    });
+    return p;
+  };
+  const far = mesa(3, 3, 10, 3, '#3b1a5c', '#57267a');
+  const near = mesa(11, 1, 6, 2, '#22103d', '#331752');
+
+  const ground = new Px(P, SH);
+  ground.rect(0, HZ, P, ROAD - HZ, '#2a1538');
+  ground.rect(0, ROAD, P, 12, C.road);
+  ground.rect(0, ROAD, P, 1, '#4a3d5c');
+  ground.rect(0, ROAD + 11, P, 1, '#4a3d5c');
+  ground.rect(0, ROAD + 12, P, SH - ROAD - 12, '#1c0f2b');
+  for (let x = 0; x < P; x += 16) ground.rect(x, ROAD + 9, 8, 1, '#e8d9a8');
+  const CACTUS = ['..G....', '..G..G.', 'G.G..G.', 'G.GGGG.', 'GGG....', '..G....', '..G....', '..G....'];
+  ground.map(70, HZ - 6, CACTUS, { G: '#0b5c4b' });
+  ground.map(176, HZ - 5, CACTUS, { G: '#0b5c4b' });
+  // road sign
+  ground.rect(26, 27, 2, 19, '#5b5670').rect(48, 27, 2, 19, '#5b5670');
+  ground.rect(22, 16, 32, 11, C.white).rect(23, 17, 30, 9, C.greenLo);
+
+  const cups = new Px(P, SH);
+  cups.map(110, 39, CUP, CUP_PAL).map(6, 39, CUP, CUP_PAL);
+
+  let layerId = 0;
+  const layer = (cls, px, extra = '') => {
+    const one = px.svg(ox, oy, u) + extra;
+    const id = `l${layerId++}`;
+    return `<g class="${cls}"><g id="${id}">${one}</g><use href="#${id}" x="${P * u}"/></g>`;
+  };
+  const sign = text(F.px, 'NEW CITY', ox + 38 * u, oy + 23.4 * u, 12, { anchor: 'middle' });
+
+  // --- the Jeep ---
+  const jx = 22, jy = 34; // top left, in scene pixels
+  const G = C.green, K = '#0d0d12', T = '#2e2b3a', SP = '#6c6880';
+  const body = new Px(38, 21);
+  body.rect(1, 4, 3, 7, T).set(2, 7, '#9a97ab').rect(4, 6, 1, 3, K); // spare wheel
+  body.rect(4, 8, 31, 5, G).rect(22, 8, 13, 1, C.greenHi).rect(4, 12, 31, 1, C.greenLo); // tub and hood
+  body.rect(6, 1, 16, 7, G).rect(5, 0, 17, 1, K).rect(21, 1, 1, 7, K); // cab, soft top, windshield frame
+  body.rect(8, 2, 5, 4, '#ffd9a0').rect(15, 2, 6, 4, '#ffd9a0'); // windows catching the sunset
+  body.rect(17, 3, 2, 2, K).rect(16, 5, 4, 1, K); // driver
+  body.rect(14, 7, 1, 5, C.greenLo).rect(16, 8, 2, 1, K); // door
+  body.rect(5, 11, 11, 2, K).rect(23, 11, 11, 2, K); // fender flares
+  body.rect(35, 11, 2, 2, '#8a8a96').rect(34, 9, 1, 2, '#fff3a0').set(4, 9, C.red); // bumper, lights
+  const wheels = new Px(38, 21), wA = new Px(38, 21), wB = new Px(38, 21);
+  for (const cx of [10, 28]) {
+    wheels.disc(cx, 15, 4, T).disc(cx, 15, 1, '#9a97ab');
+    wA.set(cx, 12, SP).set(cx, 18, SP).set(cx - 3, 15, SP).set(cx + 3, 15, SP);
+    wB.set(cx - 2, 13, SP).set(cx + 2, 13, SP).set(cx - 2, 17, SP).set(cx + 2, 17, SP);
+  }
+  const JX = ox + jx * u, JY = oy + jy * u;
+  const front = JX + 36 * u;
+  const jeep =
+    [0, 1, 2].map((i) => `<rect class="du" style="animation-delay:-${i * 0.2}s" x="${JX + 12}" y="${JY + 17 * u}" width="${u}" height="${u}" fill="#6b5a7a"/>`).join('') +
+    `<g class="bob">${body.svg(JX, JY, u)}</g>` +
+    wheels.svg(JX, JY, u) +
+    `<g class="fa">${wA.svg(JX, JY, u)}</g><g class="fb">${wB.svg(JX, JY, u)}</g>` +
+    text(F.px, '+1', JX + 110, JY - 6, 12, { fill: C.gold, cls: 'pop' });
+
+  // --- HUD ---
+  const shadow = (f, s, x, y, size, o = {}) => text(f, s, x + 2, y + 2, size, { ...o, fill: '#000' }) + text(f, s, x, y, size, o);
+  const lives = new Px(30, 5);
+  [0, 10, 20].forEach((x) => lives.map(x, 0, CUP.slice(2), CUP_PAL));
+  const nameW = width(F.px, '1P KARTHIK ', 12);
+  const hud =
+    shadow(F.px, '1P KARTHIK', 30, 42, 12) +
+    shadow(F.px, `LV ${LEVEL}`, 30 + nameW, 42, 12, { fill: C.greenHi }) +
+    lives.svg(30, 52, 3) +
+    `<g class="blink">${shadow(F.px, 'INSERT COFFEE', W / 2, 42, 12, { fill: C.gold, anchor: 'middle' })}</g>` +
+    shadow(F.px, 'STAGE', W - 30, 38, 8, { fill: C.text, anchor: 'end' }) +
+    shadow(F.px, STAGE, W - 30, 56, 12, { anchor: 'end' });
+
+  // --- dialog box ---
+  const dy = oy + SH * u + 8, dh = 108, dx = 12, dw = W - 24;
+  const pages = [
+    ['KARTHIK joined the party!', 'Class: product design engineer. Designing products since 2020.'],
+    ['Main quest: IC designer at Trainwell.', 'Led design for the Peloton partnership. +29% revenue.'],
+    ['Side quests: tinkering with agents, and Seam,', 'a design engineer on every pull request.'],
+    ['Perk: explores a new city every 3 months.', 'Runs on coffee, sunsets and driving.'],
+  ];
+  const LOOP = pages.length * 6;
+  const slot = 100 / pages.length;
+  const tx = dx + 30, size = 26;
+  const pct = (v) => `${n(v)}%`;
+  let dialog = '', dcss = '';
+  pages.forEach((lines, i) => {
+    const s = i * slot, e = s + slot;
+    // Page 0 is the resting state, so it is what shows when motion is turned off.
+    dcss += `.p${i}{opacity:${i ? 0 : 1};animation:p${i} ${LOOP}s step-end infinite}`;
+    dcss += `@keyframes p${i}{0%{opacity:${i ? 0 : 1}}${pct(s)}{opacity:1}${pct(e)}{opacity:0}100%{opacity:0}}`;
+    let g = '';
+    lines.forEach((line, li) => {
+      // Typewriter: a cover over the line that shrinks one character at a time.
+      const k = `c${i}${li}`;
+      const t0 = s + li * 5.5 + 0.3, t1 = t0 + 5;
+      const w = width(F.term, line, size) + 4;
+      dcss += `.${k}{transform:scaleX(0);transform-origin:${n(tx + w)}px 0;animation:${k} ${LOOP}s linear infinite}`;
+      dcss += `@keyframes ${k}{0%{transform:scaleX(1)}${pct(t0)}{transform:scaleX(1);animation-timing-function:steps(${line.length},end)}${pct(t1)}{transform:scaleX(0)}100%{transform:scaleX(0)}}`;
+      g += text(F.term, line, tx, dy + 50 + li * 32, size, { fill: li ? C.text : C.white });
+      g += `<rect class="${k}" x="${tx}" y="${dy + 28 + li * 32}" width="${n(w)}" height="30" fill="${C.panel}"/>`;
+    });
+    dialog += `<g class="p${i}">${g}</g>`;
   });
 
-  const sub = para(
-    F.sans,
-    'I’m an IC designer at Trainwell, where I led design for our partnership with Peloton. On the side I tinker with agents.',
-    40, 274, 14.5, 22, 400,
-    { fill: C.t300, ls: -0.006 },
-  );
-
-  // The canvas: a button whose corner radius is dragged from 8 to pill.
-  const px = 500, py = 60, pw = 306, ph = 240; // panel
-  const bw = 196, bh = 52;
-  const bx = px + (pw - bw) / 2, by = py + 62; // button
-  const h0 = [bx + 12, by + 12]; // radius handle at 8px
-  const h1 = [bx + 21, by + 21]; // radius handle at pill
-  const rest = [px + pw - 40, py + ph - 34]; // where the cursor waits
-  const cy = by + bh + 48; // token chip
-  const tr = (p) => `translate(${p[0]}px,${p[1]}px)`;
-
   const css = [
-    `.w{animation:w .8s cubic-bezier(.2,.8,.2,1) both}`,
-    `@keyframes w{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}`,
-    `.fade{animation:f .8s ease-out both}`,
-    `@keyframes f{from{opacity:0}to{opacity:1}}`,
-    `.dot{animation:dot 2.4s ease-out infinite;transform-origin:45px 51px}`,
-    `@keyframes dot{0%{opacity:.7;transform:scale(1)}70%,100%{opacity:0;transform:scale(2.8)}}`,
-    // canvas loop
-    `.btn{animation:btn ${loop}s linear infinite}`,
-    `@keyframes btn{0%{opacity:0}5%,94%{opacity:1}100%{opacity:0}}`,
-    `.face{rx:26px;animation:rx ${loop}s cubic-bezier(.3,0,.2,1) infinite}`,
-    `@keyframes rx{0%,22%{rx:8px}42%,100%{rx:26px}}`,
-    `.sel{opacity:0;animation:sel ${loop}s linear infinite}`,
-    `@keyframes sel{0%,15%{opacity:0}18%,60%{opacity:1}66%,100%{opacity:0}}`,
-    `.hdl{transform:${tr(h1)};animation:hdl ${loop}s cubic-bezier(.3,0,.2,1) infinite}`,
-    `@keyframes hdl{0%,22%{transform:${tr(h0)}}42%,100%{transform:${tr(h1)}}}`,
-    `.cur{transform:${tr(rest)};animation:cur ${loop}s cubic-bezier(.4,0,.2,1) infinite}`,
-    `@keyframes cur{0%,5%{transform:${tr(rest)}}17%,22%{transform:${tr(h0)}}42%,47%{transform:${tr(h1)}}60%,100%{transform:${tr(rest)}}}`,
-    `.v0{opacity:0;animation:v0 ${loop}s linear infinite}`,
-    `@keyframes v0{0%{opacity:0}5%,40%{opacity:1}44%,100%{opacity:0}}`,
-    `.v1{animation:v1 ${loop}s linear infinite}`,
-    `@keyframes v1{0%,42%{opacity:0;transform:translateY(4px)}47%,94%{opacity:1;transform:none}100%{opacity:0}}`,
-    `.ring{opacity:0;animation:ring ${loop}s ease-out infinite}`,
-    `@keyframes ring{0%,42%{opacity:0}46%{opacity:1}62%,100%{opacity:0}}`,
+    `.far{animation:sc 90s linear infinite}.near{animation:sc 36s linear infinite}.gr{animation:sc 8s linear infinite}`,
+    `@keyframes sc{to{transform:translateX(-${P * u}px)}}`,
+    `.tw{animation:tw 3s step-end infinite}@keyframes tw{0%,100%{opacity:1}50%{opacity:.15}}`,
+    `.bob{animation:bob .5s step-end infinite}@keyframes bob{0%,100%{transform:none}50%{transform:translateY(-${u}px)}}`,
+    `.fa{animation:fa .24s step-end infinite}.fb{opacity:0;animation:fa .24s step-end -.12s infinite}@keyframes fa{0%,100%{opacity:1}50%{opacity:0}}`,
+    `.du{opacity:0;animation:du .6s linear infinite}@keyframes du{0%{opacity:.9;transform:none}100%{opacity:0;transform:translate(-36px,-10px)}}`,
+    `.pop{opacity:0;animation:pop 4s ease-out 2s infinite}@keyframes pop{0%{opacity:1;transform:none}18%{opacity:1}26%,100%{opacity:0;transform:translateY(-22px)}}`,
+    `.blink{animation:bl 1.2s step-end infinite}@keyframes bl{0%,100%{opacity:1}50%{opacity:0}}`,
+    `.nx{animation:bl .8s step-end infinite}`,
+    dcss,
   ].join('');
 
-  const keyX = bx + 16;
-  const valX = keyX + width(F.mono, 'radius  ', 12.5);
+  const tabW = width(F.px, 'KARTHIK', 10) + 24;
+  const body_ =
+    `<defs><clipPath id="s"><rect x="${ox}" y="${oy}" width="${SW * u}" height="${SH * u}" rx="6"/></clipPath>` +
+    `<clipPath id="cu"><rect x="${front - 10}" y="${oy}" width="${W}" height="${SH * u}"/></clipPath>` +
+    `<pattern id="sl" width="4" height="4" patternUnits="userSpaceOnUse"><rect y="3" width="4" height="1" fill="#000" opacity=".22"/></pattern></defs>` +
+    `<rect width="${W}" height="${H}" rx="16" fill="${C.bezel}"/>` +
+    `<g clip-path="url(#s)">` +
+    sky.svg(ox, oy, u) + stars +
+    layer('far', far) + layer('near', near) + layer('gr', ground, sign) +
+    `<g clip-path="url(#cu)">${layer('gr', cups)}</g>` +
+    jeep +
+    `<rect x="${ox}" y="${oy}" width="${SW * u}" height="${SH * u}" fill="url(#sl)"/>` +
+    hud +
+    `</g>` +
+    panel(dx, dy, dw, dh) +
+    `<rect x="${dx + 24}" y="${dy - 8}" width="${n(tabW)}" height="22" fill="${C.purple}"/>` +
+    text(F.px, 'KARTHIK', dx + 36, dy + 8, 10) +
+    dialog +
+    `<path class="nx" d="M${dx + dw - 40} ${dy + dh - 26}h16v4h-4v4h-8v-4h-4z" fill="${C.gold}"/>`;
 
-  const body =
-    `<defs>` +
-    `<pattern id="g" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".8" fill="#2c2c2c"/></pattern>` +
-    `<radialGradient id="gm" cx="${px + pw / 2}" cy="${py + ph / 2}" r="330" gradientUnits="userSpaceOnUse"><stop offset=".25" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
-    `<mask id="m"><rect width="${W}" height="${H}" fill="url(#gm)"/></mask>` +
-    `<radialGradient id="glow" cx="${px + pw / 2}" cy="${py + ph / 2 + 20}" r="210" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="${C.purple}" stop-opacity=".3"/><stop offset="1" stop-color="${C.purple}" stop-opacity="0"/></radialGradient>` +
-    `<clipPath id="c"><rect width="${W}" height="${H}" rx="20"/></clipPath>` +
-    `</defs>` +
-    card('hb', 0, 0, W, H, 20, C.page) +
-    `<g clip-path="url(#c)"><rect width="${W}" height="${H}" fill="url(#g)" mask="url(#m)"/><rect width="${W}" height="${H}" fill="url(#glow)"/></g>` +
-    // wordmark
-    `<g class="fade"><circle class="dot" cx="45" cy="51" r="4" fill="${C.green}"/><circle cx="45" cy="51" r="4" fill="${C.green}"/>` +
-    text(F.sans, 'karthik sivacharan', 58, 56, 15, { fill: C.white, ls: -0.015 }) +
-    `</g>` +
-    words +
-    `<g class="fade" style="animation-delay:1s">${sub}` +
-    text(F.mono, 'designing products since 2020', 40, 326, 11.5, { fill: C.t500 }) +
-    `</g>` +
-    // canvas panel
-    `<g class="fade" style="animation-delay:.5s">` +
-    card('pb', px, py, pw, ph, 16) +
-    text(F.mono, 'Button', px + 18, py + 28, 11.5, { fill: C.t400 }) +
-    text(F.mono, 'canvas', px + pw - 18, py + 28, 11.5, { fill: C.t500, anchor: 'end' }) +
-    `<g class="btn">` +
-    `<rect class="face" x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="26" fill="${C.purple}"/>` +
-    text(F.sansM, 'Let’s work together', bx + bw / 2, by + 31.5, 15, { anchor: 'middle', ls: -0.01 }) +
-    `</g>` +
-    // selection
-    `<g class="sel"><rect x="${bx - 0.5}" y="${by - 0.5}" width="${bw + 1}" height="${bh + 1}" fill="none" stroke="${C.greenHi}"/>` +
-    [[bx, by], [bx + bw, by], [bx, by + bh], [bx + bw, by + bh]]
-      .map(([x, y]) => `<rect x="${x - 3.5}" y="${y - 3.5}" width="7" height="7" fill="${C.page}" stroke="${C.greenHi}"/>`)
-      .join('') +
-    `<rect x="${bx + bw / 2 - 31}" y="${by + bh + 8}" width="62" height="18" rx="4" fill="${C.green}"/>` +
-    text(F.mono, '196 × 52', bx + bw / 2, by + bh + 20.5, 10.5, { anchor: 'middle' }) +
-    `<g class="hdl"><circle r="4.5" fill="${C.white}" stroke="${C.green}" stroke-width="1.5"/></g>` +
-    `</g>` +
-    // token chip
-    `<rect x="${bx}" y="${cy}" width="${bw}" height="36" rx="8" fill="${C.page}" stroke="${C.line}"/>` +
-    `<rect class="ring" x="${bx}" y="${cy}" width="${bw}" height="36" rx="8" fill="none" stroke="${C.green}"/>` +
-    text(F.mono, 'radius', keyX, cy + 22.5, 12.5, { fill: C.t400 }) +
-    text(F.mono, '8px', valX, cy + 22.5, 12.5, { fill: C.t300, cls: 'v0' }) +
-    `<g class="v1">` +
-    text(F.mono, 'pill', valX, cy + 22.5, 12.5, { fill: C.greenHi }) +
-    `<path d="M${bx + bw - 28} ${cy + 18.5}l4 4 7.5-8.5" fill="none" stroke="${C.greenHi}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
-    `</g>` +
-    // cursor
-    `<g class="cur"><path d="M0 0v16.5l4.4-4.1 3 6.9 2.8-1.2-3-6.8h6.1z" fill="${C.white}" stroke="${C.page}" stroke-width="1.2" stroke-linejoin="round"/></g>` +
-    `</g>`;
-
-  return svg(
-    W, H,
-    'Karthik Sivacharan. I’m Karthik, a product design engineer and I ship products. Next to the text, a cursor drags the corner radius of a button until it becomes a pill.',
-    css, body,
-  );
+  return svg(W, H,
+    'An 8-bit game scene. A green pixel Jeep drives toward a sunset past desert mesas and a road sign that says new city, collecting coffee cups. A dialog box reads: Karthik joined the party. Class: product design engineer, designing products since 2020. Main quest: IC designer at Trainwell, led design for the Peloton partnership. Side quests: tinkering with agents, and Seam. Perk: explores a new city every 3 months.',
+    css, body_);
 }
 
 // ---------------------------------------------------------------------------
-// Tiles. Each one has a 5px transparent gutter so they sit in a grid.
+// Quest log tiles. Each one has a 4px transparent gutter so they sit in a grid.
 // ---------------------------------------------------------------------------
-const G = 5;
+const TW = 424, TH = 216, TG = 4;
+const TX = TG + 26;
 
-function tileText({ over, title, desc, w, descMax }) {
-  const x = G + 28;
-  return (
-    text(F.sansM, over, x, G + 40, 10.5, { fill: C.t400, ls: 0.08 }) +
-    text(F.serif, title, x, G + 78, 30, { fill: C.white, ls: -0.01 }) +
-    para(F.sans, desc, x, G + 106, 13.5, 20, descMax ?? w - 2 * G - 56, { fill: C.t300, ls: -0.006 })
-  );
-}
-
-function tileSeam() {
-  const W = 846, H = 200;
-  const loop = 8;
-  const cx = 470, cyy = G + 26, cw = W - G - 28 - cx, ch = H - 2 * G - 52;
-  const row = (y) => cyy + y + (y > 50 ? 9 : 0);
-  const css = [
-    `.r1{animation:r1 ${loop}s linear infinite}`,
-    `@keyframes r1{0%,6%{opacity:0;transform:translateY(5px)}11%,92%{opacity:1;transform:none}100%{opacity:0}}`,
-    `.r2{animation:r2 ${loop}s linear infinite}`,
-    `@keyframes r2{0%,30%{opacity:0;transform:translateY(5px)}35%,92%{opacity:1;transform:none}100%{opacity:0}}`,
-    `.st{opacity:0;animation:st ${loop}s linear infinite}`,
-    `@keyframes st{0%,54%{opacity:0}59%,92%{opacity:1}100%{opacity:0}}`,
-    `.dim{animation:dim ${loop}s linear infinite}`,
-    `@keyframes dim{0%,54%{opacity:1}59%,100%{opacity:.45}}`,
-  ].join('');
+function tile({ label, tag, tagColor, title, desc, css, extra }) {
   const body =
-    card('b', G, G, W - 2 * G, H - 2 * G, 16) +
-    tileText({
-      over: 'OPEN SOURCE · GITHUB ACTION',
-      title: 'Seam',
-      desc: 'A design engineer on every pull request. It reviews UI changes against your own design system and posts the exact fix.',
-      w: W,
-      descMax: 380,
-    }) +
-    // review comment
-    `<rect x="${cx + 0.5}" y="${cyy + 0.5}" width="${cw - 1}" height="${ch - 1}" rx="12" fill="${C.page}" stroke="${C.line}"/>` +
-    text(F.mono, 'seam · design review', cx + 18, row(27), 11, { fill: C.t400 }) +
-    `<path d="M${cx} ${row(42.5)}h${cw}" stroke="${C.line}"/>` +
-    `<g class="r1"><g class="dim">` +
-    `<circle cx="${cx + 26}" cy="${row(66)}" r="8" fill="#2a0f0a"/><path d="M${cx + 22.8} ${row(62.8)}l6.4 6.4m0-6.4l-6.4 6.4" stroke="${C.red}" stroke-width="1.5" stroke-linecap="round"/>` +
-    text(F.sans, 'Save button fails contrast', cx + 44, row(70.5), 13, { fill: C.t100, ls: -0.006 }) +
-    `</g><path class="st" d="M${cx + 44} ${row(66.5)}h${n(width(F.sans, 'Save button fails contrast', 13, -0.006))}" stroke="${C.t400}"/></g>` +
-    `<g class="r2">` +
-    `<circle cx="${cx + 26}" cy="${row(96)}" r="8" fill="#04201b"/><path d="M${cx + 22.2} ${row(96.2)}l2.7 2.8 5-5.7" fill="none" stroke="${C.greenHi}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>` +
-    text(F.sans, 'Use the existing', cx + 44, row(100.5), 13, { fill: C.t100, ls: -0.006 }) +
-    (() => {
-      const x = cx + 44 + width(F.sans, 'Use the existing ', 13, -0.006);
-      const w = width(F.mono, '<Button>', 12) + 12;
-      return `<rect x="${n(x)}" y="${row(86)}" width="${n(w)}" height="20" rx="5" fill="#04201b"/>` +
-        text(F.mono, '<Button>', x + 6, row(100), 12, { fill: C.greenHi });
-    })() +
-    `</g>`;
-  return svg(W, H, 'Seam, an open source GitHub Action that reviews UI changes in a pull request against your design system.', css, body);
+    panel(TG, TG, TW - 2 * TG, TH - 2 * TG, { stroke: C.edge }) +
+    text(F.px, tag, TX, TG + 38, 8, { fill: tagColor }) +
+    text(F.px, title, TX, TG + 68, title.length > 12 ? 13 : 16) +
+    para(F.term, desc, TX, TG + 96, 20, 20, TW - 2 * TG - 52, { fill: C.text }) +
+    extra;
+  return svg(TW, TH, label, css, body);
 }
+
+/** A row of pixel segments that light up one at a time. */
+function segs(x, y, count, lit, color, { w = 12, h = 10, gap = 4, delay = 0 } = {}) {
+  let s = '';
+  for (let i = 0; i < count; i++) {
+    s += `<rect x="${x + i * (w + gap)}" y="${y}" width="${w}" height="${h}" fill="#241d45"/>`;
+    if (i < lit) s += `<rect class="sg" style="animation-delay:${n(delay + i * 0.09)}s" x="${x + i * (w + gap)}" y="${y}" width="${w}" height="${h}" fill="${color}"/>`;
+  }
+  return s;
+}
+const SEG = (loop) => `@keyframes sg{0%{opacity:0}4%,90%{opacity:1}96%,100%{opacity:0}}.sg{animation:sg ${loop}s step-end infinite both}`;
 
 function tilePeloton() {
-  const W = 423, H = 200;
-  const loop = 7;
-  const x0 = G + 28, y0 = H - G - 26, cw = W - 2 * G - 56;
-  // a small revenue line that draws itself
-  const pts = [0, 2, 1, 4, 3, 7, 6, 12, 14, 22, 30].map((v, i, a) => [x0 + (i * cw) / (a.length - 1), y0 - v * 0.95]);
-  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${n(p[0])} ${n(p[1])}`).join('');
-  const last = pts.at(-1);
-  const css = [
-    `.ln{stroke-dasharray:1;animation:ln ${loop}s cubic-bezier(.5,0,.2,1) infinite}`,
-    `@keyframes ln{0%,8%{stroke-dashoffset:1}45%,92%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:0}}`,
-    `.pt{animation:pt ${loop}s linear infinite}`,
-    `@keyframes pt{0%,43%{opacity:0}48%,92%{opacity:1}100%{opacity:0}}`,
-  ].join('');
-  const badge = '+29% revenue';
-  const bwid = width(F.sansM, badge, 11.5) + 18;
-  const body =
-    card('b', G, G, W - 2 * G, H - 2 * G, 16) +
-    tileText({
-      over: 'TRAINWELL × PELOTON',
-      title: 'Peloton Partnership',
-      desc: 'We shipped a white-labelled app with Peloton from scratch. I led the design.',
-      w: W,
-    }) +
-    `<rect x="${n(W - G - 22 - bwid)}" y="${G + 22}" width="${n(bwid)}" height="24" rx="8" fill="${C.purple}"/>` +
-    text(F.sansM, badge, W - G - 22 - bwid / 2, G + 38, 11.5, { anchor: 'middle' }) +
-    `<path class="ln" d="${d}" pathLength="1" fill="none" stroke="${C.green}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>` +
-    `<circle class="pt" cx="${n(last[0])}" cy="${n(last[1])}" r="3.5" fill="${C.greenHi}"/>`;
-  return svg(W, H, 'Peloton Partnership. A white-labelled app shipped with Peloton, plus 29 percent revenue.', css, body);
+  const by = TH - TG - 44;
+  let bars = '';
+  [3, 4, 4, 6, 7, 10, 14, 19].forEach((h, i) => {
+    bars += `<rect class="sg" style="animation-delay:${n(0.3 + i * 0.14)}s" x="${TW - TG - 26 - (8 - i) * 14}" y="${by + 22 - h * 2}" width="10" height="${h * 2}" fill="${i === 7 ? C.gold : C.green}"/>`;
+  });
+  return tile({
+    label: 'Main quest, complete. Peloton Partnership. We shipped a white-labelled app with Peloton from scratch. I led the design. Reward: plus 29 percent revenue.',
+    tag: 'MAIN QUEST · COMPLETE', tagColor: C.greenHi,
+    title: 'PELOTON PARTNERSHIP',
+    desc: 'We shipped a white-labelled app with Peloton from scratch. I led the design.',
+    css: SEG(7),
+    extra: text(F.px, 'REWARD', TX, by + 4, 8, { fill: C.dim }) + text(F.px, '+29% REVENUE', TX, by + 22, 10, { fill: C.gold }) + bars,
+  });
 }
 
 function tileZeno() {
-  const W = 423, H = 200;
-  const loop = 7;
-  const x0 = G + 28, y0 = H - G - 34, cw = W - 2 * G - 56;
-  const css = [
-    `.bar{transform-origin:${x0}px 0;animation:bar ${loop}s cubic-bezier(.5,0,.2,1) infinite}`,
-    `@keyframes bar{0%,8%{transform:scaleX(.04)}50%,92%{transform:scaleX(1);opacity:1}100%{transform:scaleX(1);opacity:0}}`,
-    `.a{animation:a ${loop}s linear infinite}`,
-    `@keyframes a{0%,8%{opacity:1}46%,100%{opacity:0}}`,
-    `.z{opacity:0;animation:z ${loop}s linear infinite}`,
-    `@keyframes z{0%,48%{opacity:0}53%,92%{opacity:1}100%{opacity:0}}`,
-  ].join('');
+  const by = TH - TG - 52;
+  const css = SEG(7) + `.un{animation:un 7s step-end infinite}@keyframes un{0%{opacity:0}32%,90%{opacity:1}96%,100%{opacity:0}}`;
+  return tile({
+    label: 'Side quest. Zeno, an iOS wellness app that cuts down doomscrolling by turning your daily steps into screen time.',
+    tag: 'SIDE QUEST · IOS', tagColor: C.purpleHi,
+    title: 'ZENO',
+    desc: 'A wellness app that cuts down doomscrolling by turning your daily steps into screen time.',
+    css,
+    extra:
+      segs(TX, by, 23, 23, C.green) +
+      text(F.px, 'STEPS', TX, by + 28, 8, { fill: C.dim }) +
+      text(F.px, 'APPS UNLOCKED', TW - TG - 28, by + 28, 8, { fill: C.gold, anchor: 'end', cls: 'un' }),
+  });
+}
+
+function tileSeam() {
+  const by = TH - TG - 62;
+  const loop = 8;
+  const css =
+    `.r1{animation:r1 ${loop}s step-end infinite}@keyframes r1{0%{opacity:0}8%{opacity:1}55%{opacity:.4}94%,100%{opacity:0}}` +
+    `.r2{animation:r2 ${loop}s step-end infinite}@keyframes r2{0%{opacity:0}45%{opacity:1}94%,100%{opacity:0}}`;
+  const x = TX + 22;
+  return tile({
+    label: 'Side quest, open source. Seam, a design engineer on every pull request. It reviews UI changes against your own design system. Example finding: Save button fails contrast, use the existing Button.',
+    tag: 'SIDE QUEST · OPEN SOURCE', tagColor: C.purpleHi,
+    title: 'SEAM',
+    desc: 'A design engineer on every pull request. It reviews UI against your design system.',
+    css,
+    extra:
+      `<g class="r1"><path d="M${TX} ${by}h4v4h4v-4h4v4h-4v4h4v4h-4v-4h-4v4h-4v-4h4v-4h-4z" fill="${C.red}"/>` +
+      text(F.term, 'Save button fails contrast', x, by + 12, 20, { fill: C.text }) + `</g>` +
+      `<g class="r2"><path d="M${TX} ${by + 30}h4v4h4v-4h4v-4h4v4h-4v4h-4v4h-4v-4h-4z" fill="${C.greenHi}"/>` +
+      text(F.term, 'Use the existing <Button>', x, by + 36, 20, { fill: C.greenHi }) +
+      text(F.px, '+XP', TW - TG - 28, by + 34, 8, { fill: C.gold, anchor: 'end' }) + `</g>`,
+  });
+}
+
+function tileStats() {
+  const rowsDef = [
+    ['DESIGN', 10, C.green, ''],
+    ['CODE', 9, C.green, ''],
+    ['COFFEE', 10, C.gold, 'MAX'],
+    ['ARCHERY', 2, C.purpleHi, 'LV 2'],
+    ['SUNSETS', 10, '#ff7f5f', ''],
+  ];
+  let extra = '';
+  rowsDef.forEach(([name, lit, color, note], i) => {
+    const y = TG + 88 + i * 22;
+    extra += text(F.px, name, TX, y + 9, 8, { fill: C.text });
+    extra += segs(TX + 84, y, 10, lit, color, { w: 16, delay: i * 0.25 });
+    if (note) extra += text(F.px, note, TW - TG - 28, y + 9, 8, { fill: color, anchor: 'end', cls: note === 'MAX' ? 'mx' : undefined });
+  });
   const body =
-    card('b', G, G, W - 2 * G, H - 2 * G, 16) +
-    tileText({
-      over: 'IOS · HEALTHKIT · SCREEN TIME',
-      title: 'Zeno',
-      desc: 'A wellness app that cuts down doomscrolling by turning your daily steps into screen time.',
-      w: W,
-    }) +
-    `<rect x="${x0}" y="${y0}" width="${cw}" height="6" rx="3" fill="${C.line}"/>` +
-    `<rect class="bar" x="${x0}" y="${y0}" width="${cw}" height="6" rx="3" fill="${C.green}"/>` +
-    text(F.mono, 'steps today', x0, y0 + 22, 10.5, { fill: C.t400 }) +
-    text(F.mono, 'walking', x0 + cw, y0 + 22, 10.5, { fill: C.t500, anchor: 'end', cls: 'a' }) +
-    text(F.mono, 'apps unlocked', x0 + cw, y0 + 22, 10.5, { fill: C.greenHi, anchor: 'end', cls: 'z' });
-  return svg(W, H, 'Zeno, an iOS wellness app that turns daily steps into screen time.', css, body);
+    panel(TG, TG, TW - 2 * TG, TH - 2 * TG, { stroke: C.edge }) +
+    text(F.px, 'CHARACTER SHEET', TX, TG + 38, 8, { fill: C.greenHi }) +
+    text(F.px, 'PLAYER STATS', TX, TG + 68, 16) +
+    extra;
+  return svg(TW, TH, 'Player stats, as a joke character sheet. Design and code are high, coffee is maxed out, archery is level 2, and sunsets are full.',
+    SEG(9) + `.mx{animation:mx 1s step-end infinite}@keyframes mx{0%,100%{opacity:1}50%{opacity:.25}}`, body);
 }
 
 const files = {
   'hero.svg': hero(),
-  'tile-seam.svg': tileSeam(),
   'tile-peloton.svg': tilePeloton(),
   'tile-zeno.svg': tileZeno(),
+  'tile-seam.svg': tileSeam(),
+  'tile-stats.svg': tileStats(),
 };
 for (const [name, content] of Object.entries(files)) {
   fs.writeFileSync(path.join(out, name), content);
